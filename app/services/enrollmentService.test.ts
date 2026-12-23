@@ -22,7 +22,6 @@ import {
   getEnrollmentsByCourse,
   getEnrollmentCountForCourse,
   getUserEnrolledCourses,
-  getCourseEnrolledStudents,
   markEnrollmentComplete,
 } from "./enrollmentService";
 
@@ -200,10 +199,18 @@ describe("enrollmentService", () => {
   });
 
   describe("getEnrollmentCountForCourse", () => {
-    it("returns the count of enrollments", () => {
+    it("returns the count of enrolled students", () => {
       enrollUser(base.user.id, base.course.id, false, false);
 
       expect(getEnrollmentCountForCourse(base.course.id)).toBe(1);
+    });
+
+    it("counts a student with duplicate enrollment records once", () => {
+      enrollUser(base.user.id, base.course.id, false, false);
+      enrollUser(base.user.id, base.course.id, false, true);
+      enrollUser(base.instructor.id, base.course.id, false, false);
+
+      expect(getEnrollmentCountForCourse(base.course.id)).toBe(2);
     });
 
     it("returns 0 when no enrollments exist", () => {
@@ -238,17 +245,4 @@ describe("enrollmentService", () => {
     });
   });
 
-  describe("getCourseEnrolledStudents", () => {
-    it("returns enrolled students for a course", () => {
-      enrollUser(base.user.id, base.course.id, false, false);
-
-      const students = getCourseEnrolledStudents(base.course.id);
-      expect(students).toHaveLength(1);
-      expect(students[0].userId).toBe(base.user.id);
-    });
-
-    it("returns empty array when course has no enrollments", () => {
-      expect(getCourseEnrolledStudents(base.course.id)).toHaveLength(0);
-    });
-  });
 });

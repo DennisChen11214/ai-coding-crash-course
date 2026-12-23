@@ -28,42 +28,133 @@ describe("analyticsService", () => {
     base = seedBaseData(testDb);
   });
 
+  // ─── Fixtures ───
+
+  let uniqueCounter = 0;
+
+  function createUser(
+    role = schema.UserRole.Student,
+    name = `User ${++uniqueCounter}`
+  ) {
+    const email = `${name.toLowerCase().replaceAll(" ", "-")}@example.com`;
+    return testDb
+      .insert(schema.users)
+      .values({ name, email, role })
+      .returning()
+      .get();
+  }
+
+  function createStudent(name?: string) {
+    return createUser(schema.UserRole.Student, name);
+  }
+
+  function createStudents(count: number) {
+    return Array.from({ length: count }, () => createStudent());
+  }
+
+  function createCourse(
+    title: string,
+    status = schema.CourseStatus.Published,
+    instructorId = base.instructor.id
+  ) {
+    return testDb
+      .insert(schema.courses)
+      .values({
+        title,
+        slug: `course-${++uniqueCounter}`,
+        description: "A course",
+        salesCopy: "Sales copy",
+        instructorId,
+        categoryId: base.category.id,
+        status,
+      })
+      .returning()
+      .get();
+  }
+
+  /** A published course that belongs to another instructor. */
+  function createRivalCourse() {
+    return createCourse(
+      "Rival Course",
+      schema.CourseStatus.Published,
+      createUser(schema.UserRole.Instructor).id
+    );
+  }
+
+  function createModule(courseId: number, title: string, position: number) {
+    return testDb
+      .insert(schema.modules)
+      .values({ courseId, title, position })
+      .returning()
+      .get();
+  }
+
+  function createLesson(moduleId: number, title: string, position: number) {
+    return testDb
+      .insert(schema.lessons)
+      .values({ moduleId, title, position })
+      .returning()
+      .get();
+  }
+
+  /** Adds a module of lessons titled "Lesson <module position>.<position>". */
+  function createLessons(courseId: number, count: number, modulePosition = 1) {
+    const mod = createModule(
+      courseId,
+      `Module ${modulePosition}`,
+      modulePosition
+    );
+    return Array.from({ length: count }, (_, i) =>
+      createLesson(mod.id, `Lesson ${modulePosition}.${i + 1}`, i + 1)
+    );
+  }
+
+  function enroll(
+    userId: number,
+    courseId: number,
+    enrolledAt?: string,
+    completedAt?: string
+  ) {
+    testDb
+      .insert(schema.enrollments)
+      .values({ userId, courseId, enrolledAt, completedAt })
+      .run();
+  }
+
+  function recordProgress(
+    userId: number,
+    lessons: { id: number }[],
+    status = schema.LessonProgressStatus.Completed
+  ) {
+    for (const lesson of lessons) {
+      testDb
+        .insert(schema.lessonProgress)
+        .values({ userId, lessonId: lesson.id, status })
+        .run();
+    }
+  }
+
+  function createQuiz(lessonId: number, title = "Quiz") {
+    return testDb
+      .insert(schema.quizzes)
+      .values({ lessonId, title, passingScore: 0.7 })
+      .returning()
+      .get();
+  }
+
+  function attempt(
+    userId: number,
+    quizId: number,
+    score: number,
+    passed: boolean
+  ) {
+    testDb
+      .insert(schema.quizAttempts)
+      .values({ userId, quizId, score, passed })
+      .run();
+  }
+
   describe("getInstructorOverview", () => {
-    let uniqueCounter = 0;
-
-    function createUser(role = schema.UserRole.Student) {
-      const n = ++uniqueCounter;
-      return testDb
-        .insert(schema.users)
-        .values({ name: `User ${n}`, email: `user-${n}@example.com`, role })
-        .returning()
-        .get();
-    }
-
-    function createCourse(
-      title: string,
-      status = schema.CourseStatus.Published,
-      instructorId = base.instructor.id
-    ) {
-      return testDb
-        .insert(schema.courses)
-        .values({
-          title,
-          slug: `course-${++uniqueCounter}`,
-          description: "A course",
-          salesCopy: "Sales copy",
-          instructorId,
-          categoryId: base.category.id,
-          status,
-        })
-        .returning()
-        .get();
-    }
-
-    function enroll(userId: number, courseId: number) {
-      testDb.insert(schema.enrollments).values({ userId, courseId }).run();
-    }
-
     it("counts a student once in the headline and once in each course", () => {
       const second = createCourse("Second Course");
       const other = createUser();
@@ -222,13 +313,6 @@ describe("analyticsService", () => {
           .run();
       }
 
-      function enrollAt(userId: number, courseId: number, enrolledAt: string) {
-        testDb
-          .insert(schema.enrollments)
-          .values({ userId, courseId, enrolledAt })
-          .run();
-      }
-
       /** The months with any revenue or enrollments. */
       function activeMonths() {
         return getInstructorOverview(base.instructor.id, now).months.filter(
@@ -262,9 +346,9 @@ describe("analyticsService", () => {
       it("places new enrollments by enrollment date, counting each course a student joins", () => {
         const second = createCourse("Second Course");
         const other = createUser();
-        enrollAt(base.user.id, base.course.id, "2025-12-31T23:59:59.999Z");
-        enrollAt(base.user.id, second.id, "2026-01-01T00:00:00.000Z");
-        enrollAt(other.id, second.id, "2026-01-31T23:59:59.999Z");
+        enroll(base.user.id, base.course.id, "2025-12-31T23:59:59.999Z");
+        enroll(base.user.id, second.id, "2026-01-01T00:00:00.000Z");
+        enroll(other.id, second.id, "2026-01-31T23:59:59.999Z");
 
         expect(activeMonths()).toEqual([
           { month: "2025-12", revenue: 0, enrollments: 1 },
@@ -273,8 +357,8 @@ describe("analyticsService", () => {
       });
 
       it("counts duplicate enrollment records once, in the month the student first joined", () => {
-        enrollAt(base.user.id, base.course.id, "2026-02-10T00:00:00.000Z");
-        enrollAt(base.user.id, base.course.id, "2025-11-10T00:00:00.000Z");
+        enroll(base.user.id, base.course.id, "2026-02-10T00:00:00.000Z");
+        enroll(base.user.id, base.course.id, "2025-11-10T00:00:00.000Z");
 
         expect(activeMonths()).toEqual([
           { month: "2025-11", revenue: 0, enrollments: 1 },
@@ -289,7 +373,7 @@ describe("analyticsService", () => {
           "2026-04-01T00:00:00.000Z", // just after
         ]) {
           purchaseAt(at, 1000);
-          enrollAt(createUser().id, base.course.id, at);
+          enroll(createUser().id, base.course.id, at);
         }
 
         expect(activeMonths()).toEqual([
@@ -332,7 +416,7 @@ describe("analyticsService", () => {
         );
         for (const course of [archived, draft, rivalCourse]) {
           purchaseAt(at, 1000, course.id);
-          enrollAt(base.user.id, course.id, at);
+          enroll(base.user.id, course.id, at);
         }
 
         expect(activeMonths()).toEqual([
@@ -343,84 +427,6 @@ describe("analyticsService", () => {
   });
 
   describe("getInstructorOverview completion, quiz and rating figures", () => {
-    let uniqueCounter = 0;
-
-    function createStudents(count: number) {
-      return Array.from({ length: count }, () => {
-        const n = ++uniqueCounter;
-        return testDb
-          .insert(schema.users)
-          .values({
-            name: `Student ${n}`,
-            email: `student-${n}@example.com`,
-            role: schema.UserRole.Student,
-          })
-          .returning()
-          .get();
-      });
-    }
-
-    function createCourse(title: string, instructorId = base.instructor.id) {
-      return testDb
-        .insert(schema.courses)
-        .values({
-          title,
-          slug: `figures-course-${++uniqueCounter}`,
-          description: "A course",
-          salesCopy: "Sales copy",
-          instructorId,
-          categoryId: base.category.id,
-          status: schema.CourseStatus.Published,
-        })
-        .returning()
-        .get();
-    }
-
-    function createRivalCourse() {
-      const rival = testDb
-        .insert(schema.users)
-        .values({
-          name: "Rival",
-          email: "rival@example.com",
-          role: schema.UserRole.Instructor,
-        })
-        .returning()
-        .get();
-      return createCourse("Rival Course", rival.id);
-    }
-
-    function createLessons(courseId: number, count: number) {
-      const mod = testDb
-        .insert(schema.modules)
-        .values({ courseId, title: "Module", position: 1 })
-        .returning()
-        .get();
-      return Array.from({ length: count }, (_, i) =>
-        testDb
-          .insert(schema.lessons)
-          .values({ moduleId: mod.id, title: `Lesson ${i + 1}`, position: i + 1 })
-          .returning()
-          .get()
-      );
-    }
-
-    function enroll(userId: number, courseId: number) {
-      testDb.insert(schema.enrollments).values({ userId, courseId }).run();
-    }
-
-    function recordProgress(
-      userId: number,
-      lessons: { id: number }[],
-      status = schema.LessonProgressStatus.Completed
-    ) {
-      for (const lesson of lessons) {
-        testDb
-          .insert(schema.lessonProgress)
-          .values({ userId, lessonId: lesson.id, status })
-          .run();
-      }
-    }
-
     function getRow(courseId: number) {
       return getInstructorOverview(base.instructor.id).courses.find(
         (course) => course.id === courseId
@@ -528,26 +534,6 @@ describe("analyticsService", () => {
         ]);
       });
     });
-
-    function createQuiz(lessonId: number) {
-      return testDb
-        .insert(schema.quizzes)
-        .values({ lessonId, title: "Quiz", passingScore: 0.7 })
-        .returning()
-        .get();
-    }
-
-    function attempt(
-      userId: number,
-      quizId: number,
-      score: number,
-      passed: boolean
-    ) {
-      testDb
-        .insert(schema.quizAttempts)
-        .values({ userId, quizId, score, passed })
-        .run();
-    }
 
     describe("quizzes", () => {
       it("uses each student's best attempt per quiz, only for quizzes they attempted", () => {
@@ -710,78 +696,22 @@ describe("analyticsService", () => {
   });
 
   describe("getCourseStudentList", () => {
-    function createStudent(name: string) {
-      return testDb
-        .insert(schema.users)
-        .values({
-          name,
-          email: `${name.toLowerCase()}@example.com`,
-          role: schema.UserRole.Student,
-        })
-        .returning()
-        .get();
-    }
-
-    function enroll(userId: number, enrolledAt?: string, completedAt?: string) {
-      testDb
-        .insert(schema.enrollments)
-        .values({ userId, courseId: base.course.id, enrolledAt, completedAt })
-        .run();
-    }
-
-    function createLessons(count: number, modulePosition = 1) {
-      const mod = testDb
-        .insert(schema.modules)
-        .values({
-          courseId: base.course.id,
-          title: `Module ${modulePosition}`,
-          position: modulePosition,
-        })
-        .returning()
-        .get();
-
-      return Array.from({ length: count }, (_, i) =>
-        testDb
-          .insert(schema.lessons)
-          .values({
-            moduleId: mod.id,
-            title: `Lesson ${modulePosition}.${i + 1}`,
-            position: i + 1,
-          })
-          .returning()
-          .get()
-      );
-    }
-
-    function completeLessons(userId: number, lessons: { id: number }[]) {
-      for (const lesson of lessons) {
-        testDb
-          .insert(schema.lessonProgress)
-          .values({
-            userId,
-            lessonId: lesson.id,
-            status: schema.LessonProgressStatus.Completed,
-          })
-          .run();
-      }
-    }
-
     it("returns no students for a course nobody has enrolled in", () => {
-      createLessons(2);
+      createLessons(base.course.id, 2);
 
       expect(getCourseStudentList(base.course.id).students).toEqual([]);
     });
 
     it("lists each student's contact details, enrollment date, progress and status", () => {
-      const lessons = createLessons(3);
+      const lessons = createLessons(base.course.id, 3);
       const ada = createStudent("Ada");
       const bob = createStudent("Bob");
       const cat = createStudent("Cat");
-      enroll(ada.id, "2026-01-01T00:00:00.000Z");
-      enroll(bob.id, "2026-02-01T00:00:00.000Z");
-      enroll(cat.id, "2026-03-01T00:00:00.000Z");
-      completeLessons(ada.id, lessons);
-      completeLessons(bob.id, lessons.slice(0, 1));
+      enroll(ada.id, base.course.id, "2026-01-01T00:00:00.000Z");
+      enroll(bob.id, base.course.id, "2026-02-01T00:00:00.000Z");
+      enroll(cat.id, base.course.id, "2026-03-01T00:00:00.000Z");
+      recordProgress(ada.id, lessons);
+      recordProgress(bob.id, lessons.slice(0, 1));
 
       const { students } = getCourseStudentList(base.course.id);
 
@@ -819,16 +749,13 @@ describe("analyticsService", () => {
     });
 
     it("does not count a lesson that is only in progress", () => {
-      const [lesson] = createLessons(1);
-      enroll(base.user.id);
-      testDb
-        .insert(schema.lessonProgress)
-        .values({
-          userId: base.user.id,
-          lessonId: lesson.id,
-          status: schema.LessonProgressStatus.InProgress,
-        })
-        .run();
+      const [lesson] = createLessons(base.course.id, 1);
+      enroll(base.user.id, base.course.id);
+      recordProgress(
+        base.user.id,
+        [lesson],
+        schema.LessonProgressStatus.InProgress
+      );
 
       expect(getCourseStudentList(base.course.id).students).toMatchObject([
         { progress: 0, status: "not_started" },
@@ -836,9 +763,9 @@ describe("analyticsService", () => {
     });
 
     it("is not completed when progress rounds to 100% before the last lesson is done", () => {
-      const lessons = createLessons(200);
-      enroll(base.user.id);
-      completeLessons(base.user.id, lessons.slice(0, 199));
+      const lessons = createLessons(base.course.id, 200);
+      enroll(base.user.id, base.course.id);
+      recordProgress(base.user.id, lessons.slice(0, 199));
 
       expect(getCourseStudentList(base.course.id).students).toMatchObject([
         { progress: 100, status: "in_progress" },
@@ -848,6 +775,7 @@ describe("analyticsService", () => {
     it("ignores the enrollment completion date, and never completes a course with no lessons", () => {
       enroll(
         base.user.id,
+        base.course.id,
         "2026-01-01T00:00:00.000Z",
         "2026-02-01T00:00:00.000Z"
       );
@@ -858,10 +786,10 @@ describe("analyticsService", () => {
     });
 
     it("counts duplicate enrollment and progress records once", () => {
-      const lessons = createLessons(2);
-      enroll(base.user.id, "2026-02-01T00:00:00.000Z");
-      enroll(base.user.id, "2026-01-01T00:00:00.000Z");
-      completeLessons(base.user.id, [lessons[0], lessons[0]]);
+      const lessons = createLessons(base.course.id, 2);
+      enroll(base.user.id, base.course.id, "2026-02-01T00:00:00.000Z");
+      enroll(base.user.id, base.course.id, "2026-01-01T00:00:00.000Z");
+      recordProgress(base.user.id, [lessons[0], lessons[0]]);
 
       const { students } = getCourseStudentList(base.course.id);
 
@@ -874,75 +802,27 @@ describe("analyticsService", () => {
     });
 
     it("leaves out other courses' students and progress", () => {
-      createLessons(1);
-      enroll(base.user.id);
-      const otherCourse = testDb
-        .insert(schema.courses)
-        .values({
-          title: "Other Course",
-          slug: "other-course",
-          description: "Another course",
-          salesCopy: "Sales copy",
-          instructorId: base.instructor.id,
-          categoryId: base.category.id,
-          status: schema.CourseStatus.Published,
-        })
-        .returning()
-        .get();
-      const otherModule = testDb
-        .insert(schema.modules)
-        .values({ courseId: otherCourse.id, title: "Other", position: 1 })
-        .returning()
-        .get();
-      const otherLesson = testDb
-        .insert(schema.lessons)
-        .values({ moduleId: otherModule.id, title: "Other", position: 1 })
-        .returning()
-        .get();
-      completeLessons(base.user.id, [otherLesson]);
-      testDb
-        .insert(schema.enrollments)
-        .values({
-          userId: createStudent("Elsewhere").id,
-          courseId: otherCourse.id,
-        })
-        .run();
+      createLessons(base.course.id, 1);
+      enroll(base.user.id, base.course.id);
+      const otherCourse = createCourse("Other Course");
+      recordProgress(base.user.id, createLessons(otherCourse.id, 1));
+      enroll(createStudent().id, otherCourse.id);
 
       expect(getCourseStudentList(base.course.id).students).toMatchObject([
         { userId: base.user.id, progress: 0, status: "not_started" },
       ]);
     });
 
-    function createQuiz(lessonId: number, title: string) {
-      return testDb
-        .insert(schema.quizzes)
-        .values({ lessonId, title, passingScore: 0.7 })
-        .returning()
-        .get();
-    }
-
-    function attempt(
-      userId: number,
-      quizId: number,
-      score: number,
-      passed: boolean
-    ) {
-      testDb
-        .insert(schema.quizAttempts)
-        .values({ userId, quizId, score, passed })
-        .run();
-    }
-
     it("shows each student's best score per quiz, and null for quizzes not attempted", () => {
       // Created out of order, to check quizzes follow course order
-      const [later] = createLessons(1, 2);
-      const [earlier] = createLessons(1, 1);
+      const [later] = createLessons(base.course.id, 1, 2);
+      const [earlier] = createLessons(base.course.id, 1, 1);
       const laterQuiz = createQuiz(later.id, "Later Quiz");
       const earlierQuiz = createQuiz(earlier.id, "Earlier Quiz");
       const ada = createStudent("Ada");
       const bob = createStudent("Bob");
-      enroll(ada.id);
-      enroll(bob.id);
+      enroll(ada.id, base.course.id);
+      enroll(bob.id, base.course.id);
       attempt(ada.id, earlierQuiz.id, 0.4, false);
       attempt(ada.id, earlierQuiz.id, 0.9, true);
       attempt(ada.id, earlierQuiz.id, 0.6, false);
@@ -988,9 +868,9 @@ describe("analyticsService", () => {
     });
 
     it("prefers a passed attempt when best scores tie", () => {
-      const [lesson] = createLessons(1);
+      const [lesson] = createLessons(base.course.id, 1);
       const quiz = createQuiz(lesson.id, "Quiz");
-      enroll(base.user.id);
+      enroll(base.user.id, base.course.id);
       attempt(base.user.id, quiz.id, 0.7, false);
       attempt(base.user.id, quiz.id, 0.7, true);
       attempt(base.user.id, quiz.id, 0.7, false);
@@ -1003,7 +883,7 @@ describe("analyticsService", () => {
     });
 
     it("counts the course's quizzes even when it has no students", () => {
-      const [lesson] = createLessons(1);
+      const [lesson] = createLessons(base.course.id, 1);
       createQuiz(lesson.id, "Quiz");
 
       expect(getCourseStudentList(base.course.id)).toEqual({
@@ -1014,65 +894,16 @@ describe("analyticsService", () => {
   });
 
   describe("getCourseBreakdown", () => {
-    let uniqueCounter = 0;
-
-    function createStudent() {
-      const n = ++uniqueCounter;
-      return testDb
-        .insert(schema.users)
-        .values({
-          name: `Student ${n}`,
-          email: `breakdown-${n}@example.com`,
-          role: schema.UserRole.Student,
-        })
-        .returning()
-        .get();
-    }
-
     function createEnrolledStudent() {
       const student = createStudent();
-      enroll(student.id);
+      enroll(student.id, base.course.id);
       return student;
-    }
-
-    function enroll(userId: number) {
-      testDb
-        .insert(schema.enrollments)
-        .values({ userId, courseId: base.course.id })
-        .run();
-    }
-
-    function createModule(title: string, position: number) {
-      return testDb
-        .insert(schema.modules)
-        .values({ courseId: base.course.id, title, position })
-        .returning()
-        .get();
-    }
-
-    function createLesson(moduleId: number, title: string, position: number) {
-      return testDb
-        .insert(schema.lessons)
-        .values({ moduleId, title, position })
-        .returning()
-        .get();
-    }
-
-    function recordProgress(
-      userId: number,
-      lessonId: number,
-      status = schema.LessonProgressStatus.Completed
-    ) {
-      testDb
-        .insert(schema.lessonProgress)
-        .values({ userId, lessonId, status })
-        .run();
     }
 
     it("lists lessons in course order, grouped by module", () => {
       // Created out of order, and with positions that restart in each module
-      const second = createModule("Second", 2);
-      const first = createModule("First", 1);
+      const second = createModule(base.course.id, "Second", 2);
+      const first = createModule(base.course.id, "First", 1);
       createLesson(second.id, "2.1", 1);
       createLesson(first.id, "1.2", 2);
       createLesson(first.id, "1.1", 1);
@@ -1088,16 +919,16 @@ describe("analyticsService", () => {
     });
 
     it("gives the share of enrolled students who completed each lesson", () => {
-      const mod = createModule("Module", 1);
+      const mod = createModule(base.course.id, "Module", 1);
       const popular = createLesson(mod.id, "Popular", 1);
       const started = createLesson(mod.id, "Started", 2);
       const [ada, bob, cat] = Array.from({ length: 4 }, createEnrolledStudent);
-      recordProgress(ada.id, popular.id);
-      recordProgress(bob.id, popular.id);
-      recordProgress(cat.id, popular.id);
+      recordProgress(ada.id, [popular]);
+      recordProgress(bob.id, [popular]);
+      recordProgress(cat.id, [popular]);
       recordProgress(
         ada.id,
-        started.id,
+        [started],
         schema.LessonProgressStatus.InProgress
       );
 
@@ -1115,13 +946,13 @@ describe("analyticsService", () => {
     });
 
     it("ignores unenrolled students and duplicate records in lesson figures", () => {
-      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const [lesson] = createLessons(base.course.id, 1);
       const ada = createEnrolledStudent();
-      enroll(ada.id);
+      enroll(ada.id, base.course.id);
       createEnrolledStudent();
-      recordProgress(ada.id, lesson.id);
-      recordProgress(ada.id, lesson.id);
-      recordProgress(createStudent().id, lesson.id);
+      recordProgress(ada.id, [lesson]);
+      recordProgress(ada.id, [lesson]);
+      recordProgress(createStudent().id, [lesson]);
 
       const { modules } = getCourseBreakdown(base.course.id);
 
@@ -1131,7 +962,7 @@ describe("analyticsService", () => {
     });
 
     it("has no completion rate when nobody is enrolled", () => {
-      createLesson(createModule("Module", 1).id, "Lesson", 1);
+      createLessons(base.course.id, 1);
 
       const { modules } = getCourseBreakdown(base.course.id);
 
@@ -1140,29 +971,9 @@ describe("analyticsService", () => {
       ]);
     });
 
-    function createQuiz(lessonId: number, title: string) {
-      return testDb
-        .insert(schema.quizzes)
-        .values({ lessonId, title, passingScore: 0.7 })
-        .returning()
-        .get();
-    }
-
-    function attempt(
-      userId: number,
-      quizId: number,
-      score: number,
-      passed: boolean
-    ) {
-      testDb
-        .insert(schema.quizAttempts)
-        .values({ userId, quizId, score, passed })
-        .run();
-    }
-
     it("gives each quiz's figures from every student's best attempt, in course order", () => {
-      const second = createModule("Second", 2);
-      const first = createModule("First", 1);
+      const second = createModule(base.course.id, "Second", 2);
+      const first = createModule(base.course.id, "First", 1);
       const laterQuiz = createQuiz(createLesson(second.id, "2.1", 1).id, "Later");
       const earlierQuiz = createQuiz(
         createLesson(first.id, "1.1", 1).id,
@@ -1198,7 +1009,7 @@ describe("analyticsService", () => {
     });
 
     it("uses the pass result recorded on the best attempt, not the quiz's passing score", () => {
-      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const [lesson] = createLessons(base.course.id, 1);
       const quiz = createQuiz(lesson.id, "Quiz");
       const [ada, bob] = Array.from({ length: 2 }, createEnrolledStudent);
       attempt(ada.id, quiz.id, 0.5, true); // below the passing score
@@ -1211,11 +1022,11 @@ describe("analyticsService", () => {
     });
 
     it("ignores unenrolled students and duplicate enrollments in quiz figures", () => {
-      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const [lesson] = createLessons(base.course.id, 1);
       const quiz = createQuiz(lesson.id, "Quiz");
       const ada = createEnrolledStudent();
-      enroll(ada.id);
-      enroll(ada.id);
+      enroll(ada.id, base.course.id);
+      enroll(ada.id, base.course.id);
       const bob = createEnrolledStudent();
       attempt(ada.id, quiz.id, 1, true);
       attempt(bob.id, quiz.id, 0.5, false);
@@ -1229,7 +1040,7 @@ describe("analyticsService", () => {
     });
 
     it("has no score or pass rate for a quiz nobody enrolled has attempted", () => {
-      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const [lesson] = createLessons(base.course.id, 1);
       const quiz = createQuiz(lesson.id, "Quiz");
       createEnrolledStudent();
       attempt(createStudent().id, quiz.id, 1, true);

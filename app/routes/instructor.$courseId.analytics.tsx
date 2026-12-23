@@ -99,7 +99,7 @@ function LessonBreakdown({
                       <span className="w-10 text-right font-medium tabular-nums">
                         {formatRate(lesson.completionRate)}
                       </span>
-                      <span className="w-16 text-right text-xs text-muted-foreground tabular-nums">
+                      <span className="w-20 text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums">
                         {lesson.completedCount} of {studentCount}
                       </span>
                     </div>

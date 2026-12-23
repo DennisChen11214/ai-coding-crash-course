@@ -234,7 +234,7 @@ export default function InstructorAnalytics({
           ) : (
             <p className="text-sm text-muted-foreground">
               Your draft courses will appear here once they are published or
-              have students.
+              have students or purchases.
             </p>
           )}
         </>

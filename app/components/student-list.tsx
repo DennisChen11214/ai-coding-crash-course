@@ -1,6 +1,6 @@
 import { Award, Users } from "lucide-react";
 import { Card, CardContent } from "~/components/ui/card";
-import { cn } from "~/lib/utils";
+import { cn, formatRate } from "~/lib/utils";
 import type {
   CourseStudentList,
   CourseStudentStatus,
@@ -97,9 +97,10 @@ function StudentRow({
   student: CourseStudentList["students"][number];
   showQuizScores: boolean;
 }) {
+  // UTC, to match the monthly charts.
   const enrolledDate = new Date(student.enrolledAt).toLocaleDateString(
     "en-US",
-    { year: "numeric", month: "short", day: "numeric" }
+    { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" }
   );
   const status = STATUS_BADGES[student.status];
 
@@ -170,7 +171,7 @@ function QuizScore({
         passed ? GREEN_BADGE : RED_BADGE
       )}
     >
-      {Math.round(score * 100)}%
+      {formatRate(score)}
     </span>
   );
 }
