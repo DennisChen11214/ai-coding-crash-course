@@ -33,9 +33,11 @@ export function getEnrollmentsByCourse(courseId: number) {
     .all();
 }
 
+/** How many different students are enrolled in a course. */
 export function getEnrollmentCountForCourse(courseId: number) {
+  // Distinct, because nothing in the database prevents duplicate enrollments.
   const result = db
-    .select({ count: sql<number>`count(*)` })
+    .select({ count: sql<number>`count(distinct ${enrollments.userId})` })
     .from(enrollments)
     .where(eq(enrollments.courseId, courseId))
     .get();
@@ -136,18 +138,5 @@ export function getUserEnrolledCourses(userId: number) {
     .from(enrollments)
     .innerJoin(courses, eq(enrollments.courseId, courses.id))
     .where(eq(enrollments.userId, userId))
-    .all();
-}
-
-export function getCourseEnrolledStudents(courseId: number) {
-  return db
-    .select({
-      enrollmentId: enrollments.id,
-      userId: enrollments.userId,
-      enrolledAt: enrollments.enrolledAt,
-      completedAt: enrollments.completedAt,
-    })
-    .from(enrollments)
-    .where(eq(enrollments.courseId, courseId))
     .all();
 }

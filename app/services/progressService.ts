@@ -231,13 +231,20 @@ export function isLessonCompleted(userId: number, lessonId: number) {
 }
 
 /**
- * Whether the user has completed every lesson currently in the course. Compares
- * lesson counts, because the rounded progress percentage can reach 100 early.
- * A course with no lessons is never completed.
+ * The one definition of a completed course. Compares lesson counts, because the
+ * rounded progress percentage can reach 100 early. A course with no lessons is
+ * never completed.
  */
+export function hasCompletedEveryLesson(
+  completedCount: number,
+  lessonCount: number
+) {
+  return lessonCount > 0 && completedCount === lessonCount;
+}
+
+/** Whether the user has completed every lesson currently in the course. */
 export function isCourseCompleted(userId: number, courseId: number) {
   const lessonIds = getCourseLessonIds(courseId);
-  if (lessonIds.length === 0) return false;
 
   // Distinct, because duplicate progress records are possible.
   const result = db
@@ -254,7 +261,7 @@ export function isCourseCompleted(userId: number, courseId: number) {
     )
     .get();
 
-  return result?.count === lessonIds.length;
+  return hasCompletedEveryLesson(result?.count ?? 0, lessonIds.length);
 }
 
 export function getNextIncompleteLesson(userId: number, courseId: number) {

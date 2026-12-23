@@ -27,10 +27,16 @@ export function formatRevenue(cents: number): string {
 
 /**
  * Format a 0–1 rate for analytics: 0.375 → "38%", and null, meaning it can't be
- * calculated, → "—".
+ * calculated, → "—". Rates that would round to a misleading 0% or 100% show as
+ * "<1%" and ">99%".
  */
 export function formatRate(rate: number | null): string {
-  return rate === null ? "—" : `${Math.round(rate * 100)}%`;
+  if (rate === null) return "—";
+
+  const percent = Math.round(rate * 100);
+  if (percent === 0 && rate > 0) return "<1%";
+  if (percent === 100 && rate < 1) return ">99%";
+  return `${percent}%`;
 }
 
 /** Whole days between an ISO timestamp and now. Negative values clamp to 0. */

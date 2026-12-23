@@ -15,7 +15,10 @@ import {
   LessonProgressStatus,
 } from "~/db/schema";
 import { getCourseRatingSummaries } from "~/services/courseRatingService";
-import { getTotalLessonCount } from "~/services/progressService";
+import {
+  getTotalLessonCount,
+  hasCompletedEveryLesson,
+} from "~/services/progressService";
 
 // ─── Analytics Service ───
 // Read-only figures for instructors about their courses and students.
@@ -56,7 +59,7 @@ export function getInstructorOverview(
 
   // Counted separately: summing the per-course counts would count someone
   // enrolled in two courses twice.
-  const headline = db
+  const distinctStudentCount = db
     .select({ count: sql<number>`count(distinct ${enrollments.userId})` })
     .from(enrollments)
     .innerJoin(courses, eq(enrollments.courseId, courses.id))
@@ -94,7 +97,7 @@ export function getInstructorOverview(
   return {
     // Separate from an empty course list, which can also mean only hidden drafts.
     hasCourses: instructorCourses.length > 0,
-    studentCount: headline?.count ?? 0,
+    studentCount: distinctStudentCount?.count ?? 0,
     revenue: [...revenues.values()].reduce((sum, total) => sum + total, 0),
     // Totals, not a mean of course rates, so every enrollment counts equally.
     completionRate: ratio(
@@ -408,11 +411,6 @@ function getCourseQuizzes(courseId: number) {
     .all();
 }
 
-// Must agree with isCourseCompleted in progressService.
-function hasCompletedEveryLesson(completedCount: number, lessonCount: number) {
-  return lessonCount > 0 && completedCount === lessonCount;
-}
-
 // ─── Course Breakdown ───
 
 /**
@@ -480,8 +478,7 @@ export function getCourseBreakdown(courseId: number) {
     };
     courseModule.lessons.push({
       ...lesson,
-      completionRate:
-        studentCount === 0 ? null : lesson.completedCount / studentCount,
+      completionRate: ratio(lesson.completedCount, studentCount),
     });
     courseModules.set(moduleId, courseModule);
   }
