@@ -1,4 +1,4 @@
-import { eq, and, or, sql, desc } from "drizzle-orm";
+import { eq, and, or, sql, desc, inArray } from "drizzle-orm";
 import { db } from "~/db";
 import {
   lessonProgress,
@@ -228,6 +228,40 @@ export function getTotalLessonCount(courseId: number) {
 export function isLessonCompleted(userId: number, lessonId: number) {
   const progress = getLessonProgress(userId, lessonId);
   return progress?.status === LessonProgressStatus.Completed;
+}
+
+/**
+ * The one definition of a completed course. Compares lesson counts, because the
+ * rounded progress percentage can reach 100 early. A course with no lessons is
+ * never completed.
+ */
+export function hasCompletedEveryLesson(
+  completedCount: number,
+  lessonCount: number
+) {
+  return lessonCount > 0 && completedCount === lessonCount;
+}
+
+/** Whether the user has completed every lesson currently in the course. */
+export function isCourseCompleted(userId: number, courseId: number) {
+  const lessonIds = getCourseLessonIds(courseId);
+
+  // Distinct, because duplicate progress records are possible.
+  const result = db
+    .select({
+      count: sql<number>`count(distinct ${lessonProgress.lessonId})`,
+    })
+    .from(lessonProgress)
+    .where(
+      and(
+        eq(lessonProgress.userId, userId),
+        eq(lessonProgress.status, LessonProgressStatus.Completed),
+        inArray(lessonProgress.lessonId, lessonIds)
+      )
+    )
+    .get();
+
+  return hasCompletedEveryLesson(result?.count ?? 0, lessonIds.length);
 }
 
 export function getNextIncompleteLesson(userId: number, courseId: number) {
