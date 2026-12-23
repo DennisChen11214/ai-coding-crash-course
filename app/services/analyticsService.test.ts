@@ -129,7 +129,7 @@ describe("analyticsService", () => {
     it("returns zeros for an instructor with no courses", () => {
       const newcomer = createUser(schema.UserRole.Instructor);
 
-      expect(getInstructorOverview(newcomer.id)).toEqual({
+      expect(getInstructorOverview(newcomer.id)).toMatchObject({
         hasCourses: false,
         studentCount: 0,
         revenue: 0,
@@ -193,6 +193,144 @@ describe("analyticsService", () => {
       expect(overview.studentCount).toBe(1);
       expect(overview.revenue).toBe(2000);
       expect(overview.courses.map((c) => c.title)).toEqual(["Test Course"]);
+    });
+
+    describe("monthly trends", () => {
+      const now = new Date("2026-03-15T12:00:00.000Z");
+
+      function purchaseAt(
+        createdAt: string,
+        amountPaid: number,
+        courseId = base.course.id
+      ) {
+        testDb
+          .insert(schema.purchases)
+          .values({
+            userId: base.user.id,
+            courseId,
+            amountPaid,
+            createdAt,
+          })
+          .run();
+      }
+
+      function enrollAt(userId: number, courseId: number, enrolledAt: string) {
+        testDb
+          .insert(schema.enrollments)
+          .values({ userId, courseId, enrolledAt })
+          .run();
+      }
+
+      /** The months with any revenue or enrollments. */
+      function activeMonths() {
+        return getInstructorOverview(base.instructor.id, now).months.filter(
+          (m) => m.revenue !== 0 || m.enrollments !== 0
+        );
+      }
+
+      it("covers 12 months in date order across a new year, with revenue placed by purchase date", () => {
+        purchaseAt("2025-12-31T23:59:59.999Z", 1000);
+        purchaseAt("2026-01-01T00:00:00.000Z", 2000);
+        purchaseAt("2026-01-20T09:30:00.000Z", 500);
+
+        const { months } = getInstructorOverview(base.instructor.id, now);
+
+        expect(months.map((m) => [m.month, m.revenue])).toEqual([
+          ["2025-04", 0],
+          ["2025-05", 0],
+          ["2025-06", 0],
+          ["2025-07", 0],
+          ["2025-08", 0],
+          ["2025-09", 0],
+          ["2025-10", 0],
+          ["2025-11", 0],
+          ["2025-12", 1000],
+          ["2026-01", 2500],
+          ["2026-02", 0],
+          ["2026-03", 0],
+        ]);
+      });
+
+      it("places new enrollments by enrollment date, counting each course a student joins", () => {
+        const second = createCourse("Second Course");
+        const other = createUser();
+        enrollAt(base.user.id, base.course.id, "2025-12-31T23:59:59.999Z");
+        enrollAt(base.user.id, second.id, "2026-01-01T00:00:00.000Z");
+        enrollAt(other.id, second.id, "2026-01-31T23:59:59.999Z");
+
+        expect(activeMonths()).toEqual([
+          { month: "2025-12", revenue: 0, enrollments: 1 },
+          { month: "2026-01", revenue: 0, enrollments: 2 },
+        ]);
+      });
+
+      it("counts duplicate enrollment records once, in the month the student first joined", () => {
+        enrollAt(base.user.id, base.course.id, "2026-02-10T00:00:00.000Z");
+        enrollAt(base.user.id, base.course.id, "2025-11-10T00:00:00.000Z");
+
+        expect(activeMonths()).toEqual([
+          { month: "2025-11", revenue: 0, enrollments: 1 },
+        ]);
+      });
+
+      it("includes activity from the first instant of the window to the last", () => {
+        for (const at of [
+          "2025-03-31T23:59:59.999Z", // just before
+          "2025-04-01T00:00:00.000Z",
+          "2026-03-31T23:59:59.999Z",
+          "2026-04-01T00:00:00.000Z", // just after
+        ]) {
+          purchaseAt(at, 1000);
+          enrollAt(createUser().id, base.course.id, at);
+        }
+
+        expect(activeMonths()).toEqual([
+          { month: "2025-04", revenue: 1000, enrollments: 1 },
+          { month: "2026-03", revenue: 1000, enrollments: 1 },
+        ]);
+      });
+
+      it.each([
+        ["2025-12-31T23:59:59.999Z", "2025-01", "2025-12"],
+        ["2026-01-01T00:00:00.000Z", "2025-02", "2026-01"],
+        ["2026-01-31T12:00:00.000Z", "2025-02", "2026-01"],
+      ])("at %s covers %s to %s", (time, first, last) => {
+        const { months } = getInstructorOverview(
+          base.instructor.id,
+          new Date(time)
+        );
+
+        expect(months).toHaveLength(12);
+        expect(months[0].month).toBe(first);
+        expect(months[11].month).toBe(last);
+      });
+
+      it("returns 12 zero months when there is no activity", () => {
+        const { months } = getInstructorOverview(base.instructor.id, now);
+
+        expect(months).toHaveLength(12);
+        expect(activeMonths()).toEqual([]);
+      });
+
+      it("includes archived and active draft courses but not other instructors' courses", () => {
+        const at = "2026-02-10T00:00:00.000Z";
+        const archived = createCourse("Archived", schema.CourseStatus.Archived);
+        const draft = createCourse("Draft", schema.CourseStatus.Draft);
+        const rival = createUser(schema.UserRole.Instructor);
+        const rivalCourse = createCourse(
+          "Rival Course",
+          schema.CourseStatus.Published,
+          rival.id
+        );
+        for (const course of [archived, draft, rivalCourse]) {
+          purchaseAt(at, 1000, course.id);
+          enrollAt(base.user.id, course.id, at);
+        }
+
+        expect(activeMonths()).toEqual([
+          { month: "2026-02", revenue: 2000, enrollments: 2 },
+        ]);
+      });
     });
   });
 
