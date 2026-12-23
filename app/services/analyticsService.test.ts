@@ -12,7 +12,11 @@ vi.mock("~/db", () => ({
 }));
 
 // Import after mock so the module picks up our test db
-import { getCourseStudentList, getInstructorOverview } from "./analyticsService";
+import {
+  getCourseBreakdown,
+  getCourseStudentList,
+  getInstructorOverview,
+} from "./analyticsService";
 import { redeemCoupon } from "./couponService";
 import { isCourseCompleted } from "./progressService";
 import { createPurchase, createTeamPurchase } from "./purchaseService";
@@ -496,6 +500,243 @@ describe("analyticsService", () => {
       expect(getCourseStudentList(base.course.id)).toEqual({
         students: [],
         quizCount: 1,
+      });
+    });
+  });
+
+  describe("getCourseBreakdown", () => {
+    let uniqueCounter = 0;
+
+    function createStudent() {
+      const n = ++uniqueCounter;
+      return testDb
+        .insert(schema.users)
+        .values({
+          name: `Student ${n}`,
+          email: `breakdown-${n}@example.com`,
+          role: schema.UserRole.Student,
+        })
+        .returning()
+        .get();
+    }
+
+    function createEnrolledStudent() {
+      const student = createStudent();
+      enroll(student.id);
+      return student;
+    }
+
+    function enroll(userId: number) {
+      testDb
+        .insert(schema.enrollments)
+        .values({ userId, courseId: base.course.id })
+        .run();
+    }
+
+    function createModule(title: string, position: number) {
+      return testDb
+        .insert(schema.modules)
+        .values({ courseId: base.course.id, title, position })
+        .returning()
+        .get();
+    }
+
+    function createLesson(moduleId: number, title: string, position: number) {
+      return testDb
+        .insert(schema.lessons)
+        .values({ moduleId, title, position })
+        .returning()
+        .get();
+    }
+
+    function recordProgress(
+      userId: number,
+      lessonId: number,
+      status = schema.LessonProgressStatus.Completed
+    ) {
+      testDb
+        .insert(schema.lessonProgress)
+        .values({ userId, lessonId, status })
+        .run();
+    }
+
+    it("lists lessons in course order, grouped by module", () => {
+      // Created out of order, and with positions that restart in each module
+      const second = createModule("Second", 2);
+      const first = createModule("First", 1);
+      createLesson(second.id, "2.1", 1);
+      createLesson(first.id, "1.2", 2);
+      createLesson(first.id, "1.1", 1);
+
+      const { modules } = getCourseBreakdown(base.course.id);
+
+      expect(
+        modules.map((m) => [m.title, m.lessons.map((l) => l.title)])
+      ).toEqual([
+        ["First", ["1.1", "1.2"]],
+        ["Second", ["2.1"]],
+      ]);
+    });
+
+    it("gives the share of enrolled students who completed each lesson", () => {
+      const mod = createModule("Module", 1);
+      const popular = createLesson(mod.id, "Popular", 1);
+      const started = createLesson(mod.id, "Started", 2);
+      const [ada, bob, cat] = Array.from({ length: 4 }, createEnrolledStudent);
+      recordProgress(ada.id, popular.id);
+      recordProgress(bob.id, popular.id);
+      recordProgress(cat.id, popular.id);
+      recordProgress(
+        ada.id,
+        started.id,
+        schema.LessonProgressStatus.InProgress
+      );
+
+      const { modules } = getCourseBreakdown(base.course.id);
+
+      expect(modules[0].lessons).toEqual([
+        {
+          id: popular.id,
+          title: "Popular",
+          completedCount: 3,
+          completionRate: 0.75,
+        },
+        { id: started.id, title: "Started", completedCount: 0, completionRate: 0 },
+      ]);
+    });
+
+    it("ignores unenrolled students and duplicate records in lesson figures", () => {
+      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const ada = createEnrolledStudent();
+      enroll(ada.id);
+      createEnrolledStudent();
+      recordProgress(ada.id, lesson.id);
+      recordProgress(ada.id, lesson.id);
+      recordProgress(createStudent().id, lesson.id);
+
+      const { modules } = getCourseBreakdown(base.course.id);
+
+      expect(modules[0].lessons).toMatchObject([
+        { completedCount: 1, completionRate: 0.5 },
+      ]);
+    });
+
+    it("has no completion rate when nobody is enrolled", () => {
+      createLesson(createModule("Module", 1).id, "Lesson", 1);
+
+      const { modules } = getCourseBreakdown(base.course.id);
+
+      expect(modules[0].lessons).toMatchObject([
+        { completedCount: 0, completionRate: null },
+      ]);
+    });
+
+    function createQuiz(lessonId: number, title: string) {
+      return testDb
+        .insert(schema.quizzes)
+        .values({ lessonId, title, passingScore: 0.7 })
+        .returning()
+        .get();
+    }
+
+    function attempt(
+      userId: number,
+      quizId: number,
+      score: number,
+      passed: boolean
+    ) {
+      testDb
+        .insert(schema.quizAttempts)
+        .values({ userId, quizId, score, passed })
+        .run();
+    }
+
+    it("gives each quiz's figures from every student's best attempt, in course order", () => {
+      const second = createModule("Second", 2);
+      const first = createModule("First", 1);
+      const laterQuiz = createQuiz(createLesson(second.id, "2.1", 1).id, "Later");
+      const earlierQuiz = createQuiz(
+        createLesson(first.id, "1.1", 1).id,
+        "Earlier"
+      );
+      const [ada, bob] = Array.from({ length: 3 }, createEnrolledStudent);
+      attempt(ada.id, earlierQuiz.id, 0.25, false);
+      attempt(ada.id, earlierQuiz.id, 1, true);
+      attempt(ada.id, earlierQuiz.id, 0.5, false);
+      attempt(bob.id, earlierQuiz.id, 0.5, false);
+      attempt(bob.id, laterQuiz.id, 0, false);
+
+      const { quizzes } = getCourseBreakdown(base.course.id);
+
+      expect(quizzes).toEqual([
+        {
+          quizId: earlierQuiz.id,
+          quizTitle: "Earlier",
+          lessonTitle: "1.1",
+          attemptedCount: 2,
+          averageBestScore: 0.75,
+          passRate: 0.5,
+        },
+        {
+          quizId: laterQuiz.id,
+          quizTitle: "Later",
+          lessonTitle: "2.1",
+          attemptedCount: 1,
+          averageBestScore: 0,
+          passRate: 0,
+        },
+      ]);
+    });
+
+    it("uses the pass result recorded on the best attempt, not the quiz's passing score", () => {
+      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const quiz = createQuiz(lesson.id, "Quiz");
+      const [ada, bob] = Array.from({ length: 2 }, createEnrolledStudent);
+      attempt(ada.id, quiz.id, 0.5, true); // below the passing score
+      attempt(bob.id, quiz.id, 0.6, true);
+      attempt(bob.id, quiz.id, 0.9, false); // best attempt, recorded as failed
+
+      const { quizzes } = getCourseBreakdown(base.course.id);
+
+      expect(quizzes[0].passRate).toBe(0.5);
+    });
+
+    it("ignores unenrolled students and duplicate enrollments in quiz figures", () => {
+      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const quiz = createQuiz(lesson.id, "Quiz");
+      const ada = createEnrolledStudent();
+      enroll(ada.id);
+      enroll(ada.id);
+      const bob = createEnrolledStudent();
+      attempt(ada.id, quiz.id, 1, true);
+      attempt(bob.id, quiz.id, 0.5, false);
+      attempt(createStudent().id, quiz.id, 0, false);
+
+      const { quizzes } = getCourseBreakdown(base.course.id);
+
+      expect(quizzes).toMatchObject([
+        { attemptedCount: 2, averageBestScore: 0.75, passRate: 0.5 },
+      ]);
+    });
+
+    it("has no score or pass rate for a quiz nobody enrolled has attempted", () => {
+      const lesson = createLesson(createModule("Module", 1).id, "Lesson", 1);
+      const quiz = createQuiz(lesson.id, "Quiz");
+      createEnrolledStudent();
+      attempt(createStudent().id, quiz.id, 1, true);
+
+      const { quizzes } = getCourseBreakdown(base.course.id);
+
+      expect(quizzes).toMatchObject([
+        { attemptedCount: 0, averageBestScore: null, passRate: null },
+      ]);
+    });
+
+    it("returns empty breakdowns for a course with no lessons, quizzes or students", () => {
+      expect(getCourseBreakdown(base.course.id)).toEqual({
+        studentCount: 0,
+        modules: [],
+        quizzes: [],
       });
     });
   });

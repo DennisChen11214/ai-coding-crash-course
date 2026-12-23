@@ -173,13 +173,16 @@ export default function InstructorDashboard({
                       {course.lessonCount === 1 ? "lesson" : "lessons"}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <Link
+                    to={`/instructor/${course.id}/analytics#students`}
+                    className="flex items-center gap-1.5 hover:text-foreground hover:underline"
+                  >
                     <Users className="size-4" />
                     <span>
                       {course.enrollmentCount}{" "}
                       {course.enrollmentCount === 1 ? "student" : "students"}
                     </span>
-                  </div>
+                  </Link>
                 </div>
               </CardContent>
               <CardFooter>

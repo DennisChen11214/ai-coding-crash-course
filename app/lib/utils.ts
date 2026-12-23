@@ -25,6 +25,14 @@ export function formatRevenue(cents: number): string {
   });
 }
 
+/**
+ * Format a fraction of 1 as a whole percentage. A null rate couldn't be
+ * calculated, and shows as "—" so that it doesn't look like a real zero.
+ */
+export function formatPercent(rate: number | null): string {
+  return rate === null ? "—" : `${Math.round(rate * 100)}%`;
+}
+
 /** Whole days between an ISO timestamp and now. Negative values clamp to 0. */
 export function daysSince(iso: string): number {
   const elapsed = Date.now() - new Date(iso).getTime();

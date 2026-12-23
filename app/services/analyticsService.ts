@@ -1,4 +1,4 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import { db } from "~/db";
 import {
   courses,
@@ -93,6 +93,168 @@ export function getInstructorOverview(instructorId: number) {
   };
 }
 
+// ─── Shared Quiz Queries ───
+
+/** A course's quizzes, in course order. */
+function getCourseQuizzes(courseId: number) {
+  return db
+    .select({
+      quizId: quizzes.id,
+      quizTitle: quizzes.title,
+      lessonTitle: lessons.title,
+    })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .orderBy(modules.position, lessons.position, quizzes.id)
+    .all();
+}
+
+/**
+ * A subquery with one row per student and quiz in a course: the student's best
+ * attempt, with the pass result recorded on it. Includes students who are no
+ * longer enrolled.
+ */
+function bestAttemptsForCourse(courseId: number) {
+  // Rank 1 is a student's best attempt at a quiz. On a tied score, a passed
+  // attempt wins.
+  const rankedAttempts = db
+    .select({
+      userId: quizAttempts.userId,
+      quizId: quizAttempts.quizId,
+      score: quizAttempts.score,
+      passed: quizAttempts.passed,
+      rank: sql<number>`row_number() over (
+        partition by ${quizAttempts.userId}, ${quizAttempts.quizId}
+        order by ${desc(quizAttempts.score)}, ${desc(quizAttempts.passed)}
+      )`.as("attempt_rank"),
+    })
+    .from(quizAttempts)
+    .innerJoin(quizzes, eq(quizAttempts.quizId, quizzes.id))
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .as("ranked_attempts");
+
+  return db
+    .select({
+      userId: rankedAttempts.userId,
+      quizId: rankedAttempts.quizId,
+      score: rankedAttempts.score,
+      passed: rankedAttempts.passed,
+    })
+    .from(rankedAttempts)
+    .where(eq(rankedAttempts.rank, 1))
+    .as("best_attempts");
+}
+
+// ─── Course Breakdown ───
+
+/**
+ * Where a course's students get stuck: how many finished each lesson, and how
+ * they scored on each quiz, both in course order. Only currently enrolled
+ * students count. Rates and scores are fractions of 1, or null when there is
+ * nobody to calculate them from.
+ */
+export function getCourseBreakdown(courseId: number) {
+  const studentCount =
+    db
+      .select({ count: sql<number>`count(distinct ${enrollments.userId})` })
+      .from(enrollments)
+      .where(eq(enrollments.courseId, courseId))
+      .get()?.count ?? 0;
+
+  const enrolledUserIds = db
+    .select({ userId: enrollments.userId })
+    .from(enrollments)
+    .where(eq(enrollments.courseId, courseId));
+
+  // The progress conditions sit on the join, so that lessons nobody has
+  // completed still come back, with a count of zero.
+  const lessonRows = db
+    .select({
+      moduleId: modules.id,
+      moduleTitle: modules.title,
+      id: lessons.id,
+      title: lessons.title,
+      completedCount: sql<number>`count(distinct ${lessonProgress.userId})`,
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.lessonId, lessons.id),
+        eq(lessonProgress.status, LessonProgressStatus.Completed),
+        inArray(lessonProgress.userId, enrolledUserIds)
+      )
+    )
+    .where(eq(modules.courseId, courseId))
+    .groupBy(lessons.id)
+    .orderBy(modules.position, modules.id, lessons.position, lessons.id)
+    .all();
+
+  const courseModules = new Map<
+    number,
+    {
+      id: number;
+      title: string;
+      lessons: {
+        id: number;
+        title: string;
+        completedCount: number;
+        completionRate: number | null;
+      }[];
+    }
+  >();
+  for (const { moduleId, moduleTitle, ...lesson } of lessonRows) {
+    const courseModule = courseModules.get(moduleId) ?? {
+      id: moduleId,
+      title: moduleTitle,
+      lessons: [],
+    };
+    courseModule.lessons.push({
+      ...lesson,
+      completionRate:
+        studentCount === 0 ? null : lesson.completedCount / studentCount,
+    });
+    courseModules.set(moduleId, courseModule);
+  }
+
+  const bestAttempts = bestAttemptsForCourse(courseId);
+  const quizFigures = new Map(
+    db
+      .select({
+        quizId: bestAttempts.quizId,
+        attemptedCount: sql<number>`count(*)`,
+        averageBestScore: sql<number>`avg(${bestAttempts.score})`,
+        passRate: sql<number>`avg(${bestAttempts.passed})`,
+      })
+      .from(bestAttempts)
+      .where(inArray(bestAttempts.userId, enrolledUserIds))
+      .groupBy(bestAttempts.quizId)
+      .all()
+      .map((row) => [row.quizId, row])
+  );
+
+  return {
+    studentCount,
+    modules: [...courseModules.values()],
+    quizzes: getCourseQuizzes(courseId).map((quiz) => {
+      const figures = quizFigures.get(quiz.quizId);
+      return {
+        ...quiz,
+        attemptedCount: figures?.attemptedCount ?? 0,
+        averageBestScore: figures?.averageBestScore ?? null,
+        passRate: figures?.passRate ?? null,
+      };
+    }),
+  };
+}
+
+export type CourseBreakdown = ReturnType<typeof getCourseBreakdown>;
+
 // ─── Student List ───
 
 export type CourseStudentStatus = "completed" | "in_progress" | "not_started";
@@ -139,44 +301,12 @@ export function getCourseStudentList(courseId: number) {
       .map((row) => [row.userId, row.count])
   );
 
-  const courseQuizzes = db
-    .select({
-      quizId: quizzes.id,
-      quizTitle: quizzes.title,
-      lessonTitle: lessons.title,
-    })
-    .from(quizzes)
-    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(eq(modules.courseId, courseId))
-    .orderBy(modules.position, lessons.position, quizzes.id)
-    .all();
-
-  // Rank 1 is a student's best attempt at a quiz. On a tied score, a passed
-  // attempt wins.
-  const rankedAttempts = db
-    .select({
-      userId: quizAttempts.userId,
-      quizId: quizAttempts.quizId,
-      score: quizAttempts.score,
-      passed: quizAttempts.passed,
-      rank: sql<number>`row_number() over (
-        partition by ${quizAttempts.userId}, ${quizAttempts.quizId}
-        order by ${desc(quizAttempts.score)}, ${desc(quizAttempts.passed)}
-      )`.as("attempt_rank"),
-    })
-    .from(quizAttempts)
-    .innerJoin(quizzes, eq(quizAttempts.quizId, quizzes.id))
-    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(eq(modules.courseId, courseId))
-    .as("ranked_attempts");
+  const courseQuizzes = getCourseQuizzes(courseId);
 
   const bestAttempts = new Map(
     db
       .select()
-      .from(rankedAttempts)
-      .where(eq(rankedAttempts.rank, 1))
+      .from(bestAttemptsForCourse(courseId))
       .all()
       .map((row) => [`${row.userId}:${row.quizId}`, row])
   );
