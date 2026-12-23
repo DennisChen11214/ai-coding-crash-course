@@ -18,6 +18,7 @@ import {
   getInstructorOverview,
 } from "./analyticsService";
 import { redeemCoupon } from "./couponService";
+import { rateCourse } from "./courseRatingService";
 import { isCourseCompleted } from "./progressService";
 import { createPurchase, createTeamPurchase } from "./purchaseService";
 
@@ -137,6 +138,9 @@ describe("analyticsService", () => {
         hasCourses: false,
         studentCount: 0,
         revenue: 0,
+        completionRate: null,
+        averageQuizScore: null,
+        rating: { average: null, count: 0 },
         courses: [],
       });
     });
@@ -333,6 +337,373 @@ describe("analyticsService", () => {
 
         expect(activeMonths()).toEqual([
           { month: "2026-02", revenue: 2000, enrollments: 2 },
+        ]);
+      });
+    });
+  });
+
+  describe("getInstructorOverview completion, quiz and rating figures", () => {
+    let uniqueCounter = 0;
+
+    function createStudents(count: number) {
+      return Array.from({ length: count }, () => {
+        const n = ++uniqueCounter;
+        return testDb
+          .insert(schema.users)
+          .values({
+            name: `Student ${n}`,
+            email: `student-${n}@example.com`,
+            role: schema.UserRole.Student,
+          })
+          .returning()
+          .get();
+      });
+    }
+
+    function createCourse(title: string, instructorId = base.instructor.id) {
+      return testDb
+        .insert(schema.courses)
+        .values({
+          title,
+          slug: `figures-course-${++uniqueCounter}`,
+          description: "A course",
+          salesCopy: "Sales copy",
+          instructorId,
+          categoryId: base.category.id,
+          status: schema.CourseStatus.Published,
+        })
+        .returning()
+        .get();
+    }
+
+    function createRivalCourse() {
+      const rival = testDb
+        .insert(schema.users)
+        .values({
+          name: "Rival",
+          email: "rival@example.com",
+          role: schema.UserRole.Instructor,
+        })
+        .returning()
+        .get();
+      return createCourse("Rival Course", rival.id);
+    }
+
+    function createLessons(courseId: number, count: number) {
+      const mod = testDb
+        .insert(schema.modules)
+        .values({ courseId, title: "Module", position: 1 })
+        .returning()
+        .get();
+      return Array.from({ length: count }, (_, i) =>
+        testDb
+          .insert(schema.lessons)
+          .values({ moduleId: mod.id, title: `Lesson ${i + 1}`, position: i + 1 })
+          .returning()
+          .get()
+      );
+    }
+
+    function enroll(userId: number, courseId: number) {
+      testDb.insert(schema.enrollments).values({ userId, courseId }).run();
+    }
+
+    function recordProgress(
+      userId: number,
+      lessons: { id: number }[],
+      status = schema.LessonProgressStatus.Completed
+    ) {
+      for (const lesson of lessons) {
+        testDb
+          .insert(schema.lessonProgress)
+          .values({ userId, lessonId: lesson.id, status })
+          .run();
+      }
+    }
+
+    function getRow(courseId: number) {
+      return getInstructorOverview(base.instructor.id).courses.find(
+        (course) => course.id === courseId
+      );
+    }
+
+    describe("completion", () => {
+      it("combines completed, partly complete and not-started students", () => {
+        const lessons = createLessons(base.course.id, 4);
+        const [done, partial, starting, idle] = createStudents(4);
+        for (const student of [done, partial, starting, idle]) {
+          enroll(student.id, base.course.id);
+        }
+        recordProgress(done.id, lessons);
+        recordProgress(partial.id, lessons.slice(0, 2));
+        recordProgress(
+          starting.id,
+          lessons.slice(0, 1),
+          schema.LessonProgressStatus.InProgress
+        );
+
+        // Mean of 100%, 50%, 0% and 0%
+        expect(getRow(base.course.id)).toMatchObject({
+          completionRate: 0.25,
+          averageProgress: 0.375,
+        });
+      });
+
+      it("counts every enrollment equally, leaving courses with no lessons out of the headline", () => {
+        const small = createCourse("Small");
+        const empty = createCourse("Empty");
+        const baseLessons = createLessons(base.course.id, 2);
+        const smallLessons = createLessons(small.id, 1);
+        const students = createStudents(4);
+        for (const student of students) enroll(student.id, base.course.id);
+        enroll(students[0].id, small.id);
+        enroll(students[0].id, empty.id);
+        recordProgress(students[0].id, [...baseLessons, ...smallLessons]);
+
+        // 2 of 5 enrollments, not the mean of 25% and 100%
+        expect(getInstructorOverview(base.instructor.id).completionRate).toBe(0.4);
+        expect(getRow(base.course.id)?.completionRate).toBe(0.25);
+        expect(getRow(small.id)?.completionRate).toBe(1);
+        expect(getRow(empty.id)).toMatchObject({
+          completionRate: null,
+          averageProgress: null,
+        });
+      });
+
+      it("agrees with the progress service when progress rounds to 100% early", () => {
+        const lessons = createLessons(base.course.id, 200);
+        enroll(base.user.id, base.course.id);
+        recordProgress(base.user.id, lessons.slice(0, 199));
+
+        expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+        expect(getRow(base.course.id)?.completionRate).toBe(0);
+
+        recordProgress(base.user.id, lessons.slice(199));
+
+        expect(isCourseCompleted(base.user.id, base.course.id)).toBe(true);
+        expect(getRow(base.course.id)?.completionRate).toBe(1);
+      });
+
+      it("counts duplicate enrollment and progress records once", () => {
+        const lessons = createLessons(base.course.id, 2);
+        const [first, second] = createStudents(2);
+        enroll(first.id, base.course.id);
+        enroll(first.id, base.course.id);
+        enroll(second.id, base.course.id);
+        recordProgress(first.id, lessons);
+        recordProgress(second.id, [lessons[0], lessons[0]]);
+
+        expect(getRow(base.course.id)).toMatchObject({
+          completionRate: 0.5,
+          averageProgress: 0.75,
+        });
+      });
+
+      it("ignores progress from students who are not enrolled, and other instructors' courses", () => {
+        const lessons = createLessons(base.course.id, 1);
+        const [enrolled, unenrolled] = createStudents(2);
+        enroll(enrolled.id, base.course.id);
+        recordProgress(unenrolled.id, lessons);
+        const rivalCourse = createRivalCourse();
+        const rivalLessons = createLessons(rivalCourse.id, 1);
+        enroll(unenrolled.id, rivalCourse.id);
+        recordProgress(unenrolled.id, rivalLessons);
+
+        const overview = getInstructorOverview(base.instructor.id);
+
+        expect(overview.completionRate).toBe(0);
+        expect(overview.courses).toMatchObject([
+          { completionRate: 0, averageProgress: 0 },
+        ]);
+      });
+
+      it("has no completion figures for a course with lessons but no students", () => {
+        createLessons(base.course.id, 2);
+
+        const overview = getInstructorOverview(base.instructor.id);
+
+        expect(overview.completionRate).toBeNull();
+        expect(overview.courses).toMatchObject([
+          { completionRate: null, averageProgress: null },
+        ]);
+      });
+    });
+
+    function createQuiz(lessonId: number) {
+      return testDb
+        .insert(schema.quizzes)
+        .values({ lessonId, title: "Quiz", passingScore: 0.7 })
+        .returning()
+        .get();
+    }
+
+    function attempt(
+      userId: number,
+      quizId: number,
+      score: number,
+      passed: boolean
+    ) {
+      testDb
+        .insert(schema.quizAttempts)
+        .values({ userId, quizId, score, passed })
+        .run();
+    }
+
+    describe("quizzes", () => {
+      it("uses each student's best attempt per quiz, only for quizzes they attempted", () => {
+        const [first, second] = createLessons(base.course.id, 2);
+        const firstQuiz = createQuiz(first.id);
+        const secondQuiz = createQuiz(second.id);
+        const [ada, bob, idle] = createStudents(3);
+        for (const student of [ada, bob, idle]) {
+          enroll(student.id, base.course.id);
+        }
+        attempt(ada.id, firstQuiz.id, 0.25, false);
+        attempt(ada.id, firstQuiz.id, 1, true);
+        attempt(ada.id, firstQuiz.id, 0.5, false);
+        attempt(ada.id, secondQuiz.id, 0.75, true);
+        attempt(bob.id, firstQuiz.id, 0.5, false);
+
+        // Best attempts: 100% passed, 75% passed, 50% failed
+        const row = getRow(base.course.id);
+        expect(row?.averageQuizScore).toBe(0.75);
+        expect(row?.quizPassRate).toBeCloseTo(2 / 3);
+      });
+
+      it("uses the pass result recorded on the best attempt, not the score", () => {
+        const [lesson] = createLessons(base.course.id, 1);
+        const quiz = createQuiz(lesson.id);
+        enroll(base.user.id, base.course.id);
+        attempt(base.user.id, quiz.id, 0.7, true);
+        attempt(base.user.id, quiz.id, 0.9, false);
+
+        expect(getRow(base.course.id)).toMatchObject({
+          averageQuizScore: 0.9,
+          quizPassRate: 0,
+        });
+      });
+
+      it("weighs every best attempt equally across courses of different sizes", () => {
+        const small = createCourse("Small");
+        const baseQuiz = createQuiz(createLessons(base.course.id, 1)[0].id);
+        const smallQuiz = createQuiz(createLessons(small.id, 1)[0].id);
+        const students = createStudents(3);
+        for (const student of students) {
+          enroll(student.id, base.course.id);
+          attempt(student.id, baseQuiz.id, 1, true);
+        }
+        enroll(students[0].id, small.id);
+        attempt(students[0].id, smallQuiz.id, 0, false);
+
+        // 3 of 4, not the mean of 100% and 0%
+        expect(
+          getInstructorOverview(base.instructor.id).averageQuizScore
+        ).toBe(0.75);
+        expect(getRow(small.id)).toMatchObject({
+          averageQuizScore: 0,
+          quizPassRate: 0,
+        });
+      });
+
+      it("leaves out students who are not enrolled in the quiz's course, and other instructors' quizzes", () => {
+        const second = createCourse("Second");
+        const rivalCourse = createRivalCourse();
+        const quiz = createQuiz(createLessons(base.course.id, 1)[0].id);
+        const rivalQuiz = createQuiz(createLessons(rivalCourse.id, 1)[0].id);
+        const [enrolled, elsewhere] = createStudents(2);
+        enroll(enrolled.id, base.course.id);
+        enroll(elsewhere.id, second.id);
+        enroll(elsewhere.id, rivalCourse.id);
+        attempt(enrolled.id, quiz.id, 0.5, false);
+        attempt(elsewhere.id, quiz.id, 1, true);
+        attempt(elsewhere.id, rivalQuiz.id, 1, true);
+
+        expect(
+          getInstructorOverview(base.instructor.id).averageQuizScore
+        ).toBe(0.5);
+        expect(getRow(base.course.id)).toMatchObject({
+          averageQuizScore: 0.5,
+          quizPassRate: 0,
+        });
+      });
+
+      it("counts a student with duplicate enrollment records once", () => {
+        const quiz = createQuiz(createLessons(base.course.id, 1)[0].id);
+        const [twice, once] = createStudents(2);
+        enroll(twice.id, base.course.id);
+        enroll(twice.id, base.course.id);
+        enroll(once.id, base.course.id);
+        attempt(twice.id, quiz.id, 1, true);
+        attempt(once.id, quiz.id, 0.5, false);
+
+        expect(getRow(base.course.id)).toMatchObject({
+          averageQuizScore: 0.75,
+          quizPassRate: 0.5,
+        });
+      });
+
+      it("has no quiz figures when nobody has attempted a quiz", () => {
+        createQuiz(createLessons(base.course.id, 1)[0].id);
+        enroll(base.user.id, base.course.id);
+
+        const overview = getInstructorOverview(base.instructor.id);
+
+        expect(overview.averageQuizScore).toBeNull();
+        expect(overview.courses).toMatchObject([
+          { averageQuizScore: null, quizPassRate: null },
+        ]);
+      });
+    });
+
+    describe("ratings", () => {
+      it("calculates the headline from the underlying ratings, not rounded course averages", () => {
+        const second = createCourse("Second");
+        const students = createStudents(7);
+        // 13 / 6 = 2.17, shown as 2.2
+        [2, 2, 2, 2, 2, 3].forEach((rating, i) =>
+          rateCourse(students[i].id, base.course.id, rating)
+        );
+        rateCourse(students[6].id, second.id, 5);
+
+        // 18 / 7 = 2.57. Averaging the two course averages would give 3.6.
+        expect(getInstructorOverview(base.instructor.id).rating).toEqual({
+          average: 2.6,
+          count: 7,
+        });
+        expect(getRow(base.course.id)?.rating).toEqual({
+          average: 2.2,
+          count: 6,
+        });
+        expect(getRow(second.id)?.rating).toEqual({ average: 5, count: 1 });
+      });
+
+      it("does not compound rounding across courses", () => {
+        const second = createCourse("Second");
+        const students = createStudents(16);
+        // 27 / 8 = 3.375, or 3.4 rounded, and 26 / 8 = 3.25, or 3.3 rounded
+        [3, 3, 3, 3, 3, 4, 4, 4].forEach((rating, i) =>
+          rateCourse(students[i].id, base.course.id, rating)
+        );
+        [3, 3, 3, 3, 3, 3, 4, 4].forEach((rating, i) =>
+          rateCourse(students[8 + i].id, second.id, rating)
+        );
+
+        // 53 / 16 = 3.3125. Weighting the rounded averages gives 3.35, or 3.4.
+        expect(getInstructorOverview(base.instructor.id).rating).toEqual({
+          average: 3.3,
+          count: 16,
+        });
+      });
+
+      it("has no average without ratings, and ignores other instructors' ratings", () => {
+        const rivalCourse = createRivalCourse();
+        rateCourse(base.user.id, rivalCourse.id, 5);
+
+        const overview = getInstructorOverview(base.instructor.id);
+
+        expect(overview.rating).toEqual({ average: null, count: 0 });
+        expect(overview.courses).toMatchObject([
+          { rating: { average: null, count: 0 } },
         ]);
       });
     });

@@ -26,10 +26,10 @@ export function formatRevenue(cents: number): string {
 }
 
 /**
- * Format a fraction of 1 as a whole percentage. A null rate couldn't be
- * calculated, and shows as "—" so that it doesn't look like a real zero.
+ * Format a 0–1 rate for analytics: 0.375 → "38%", and null, meaning it can't be
+ * calculated, → "—".
  */
-export function formatPercent(rate: number | null): string {
+export function formatRate(rate: number | null): string {
   return rate === null ? "—" : `${Math.round(rate * 100)}%`;
 }
 

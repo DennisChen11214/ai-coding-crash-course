@@ -6,7 +6,7 @@ import { StudentList } from "~/components/student-list";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent } from "~/components/ui/card";
 import { requireInstructor } from "~/lib/access.server";
-import { formatPercent } from "~/lib/utils";
+import { formatRate } from "~/lib/utils";
 import {
   getCourseBreakdown,
   getCourseStudentList,
@@ -97,7 +97,7 @@ function LessonBreakdown({
                         />
                       </div>
                       <span className="w-10 text-right font-medium tabular-nums">
-                        {formatPercent(lesson.completionRate)}
+                        {formatRate(lesson.completionRate)}
                       </span>
                       <span className="w-16 text-right text-xs text-muted-foreground tabular-nums">
                         {lesson.completedCount} of {studentCount}
@@ -147,10 +147,10 @@ function QuizTable({ quizzes }: Pick<CourseBreakdown, "quizzes">) {
                 {quiz.attemptedCount}
               </td>
               <td className="px-4 py-3 text-right tabular-nums">
-                {formatPercent(quiz.averageBestScore)}
+                {formatRate(quiz.averageBestScore)}
               </td>
               <td className="px-4 py-3 text-right tabular-nums">
-                {formatPercent(quiz.passRate)}
+                {formatRate(quiz.passRate)}
               </td>
             </tr>
           ))}
