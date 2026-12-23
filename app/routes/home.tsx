@@ -5,7 +5,7 @@ import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardFooter, CardHeader } from "~/components/ui/card";
 import { buildCourseQuery, getLessonCountForCourse } from "~/services/courseService";
 import { getAllCategories } from "~/services/categoryService";
-import { CourseStatus } from "~/db/schema";
+import { CourseStatus, UserRole } from "~/db/schema";
 import { BookOpen, GraduationCap, Users, ArrowRight, User, Moon, Sun } from "lucide-react";
 import { CourseImage } from "~/components/course-image";
 import { DevUI } from "~/components/dev-ui";
@@ -87,7 +87,11 @@ export default function Home({ loaderData }: Route.ComponentProps) {
             </button>
             {currentUser ? (
               <Button asChild size="sm">
-                <Link to="/dashboard">Dashboard</Link>
+                {currentUser.role === UserRole.Instructor ? (
+                  <Link to="/instructor">My Courses</Link>
+                ) : (
+                  <Link to="/dashboard">Dashboard</Link>
+                )}
               </Button>
             ) : (
               <>
