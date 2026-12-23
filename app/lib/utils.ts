@@ -25,6 +25,14 @@ export function formatRevenue(cents: number): string {
   });
 }
 
+/**
+ * Format a 0–1 rate for analytics: 0.375 → "38%", and null, meaning it can't be
+ * calculated, → "—".
+ */
+export function formatRate(rate: number | null): string {
+  return rate === null ? "—" : `${Math.round(rate * 100)}%`;
+}
+
 /** Whole days between an ISO timestamp and now. Negative values clamp to 0. */
 export function daysSince(iso: string): number {
   const elapsed = Date.now() - new Date(iso).getTime();
