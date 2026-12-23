@@ -25,8 +25,14 @@ import { getTotalLessonCount } from "~/services/progressService";
 
 // ─── Overview ───
 
-/** Everything the instructor analytics overview page shows. */
-export function getInstructorOverview(instructorId: number) {
+/**
+ * Everything the instructor analytics overview page shows. `now` decides which
+ * 12 months the monthly figures cover.
+ */
+export function getInstructorOverview(
+  instructorId: number,
+  now: Date = new Date()
+) {
   const instructorCourses = db
     .select({ id: courses.id, title: courses.title, status: courses.status })
     .from(courses)
@@ -100,6 +106,7 @@ export function getInstructorOverview(instructorId: number) {
       sumOf(quizTotals.values(), (course) => course.attempted)
     ),
     rating: getCombinedRating(includedCourseIds),
+    months: getMonthlyTrends(instructorId, now),
     courses: includedCourses
       .map((course) => {
         const courseCompletion = completion.get(course.id);
@@ -255,6 +262,72 @@ function sumOf<T>(items: Iterable<T>, getValue: (item: T) => number) {
 /** Null when there is nothing to divide by, so it isn't mistaken for a zero. */
 function ratio(part: number | undefined, whole: number | undefined) {
   return whole ? (part ?? 0) / whole : null;
+}
+
+const TREND_MONTHS = 12;
+
+/**
+ * Revenue and new enrollments for each of the last 12 calendar months (UTC), oldest first and
+ * including the current one. Months with no activity are zero.
+ */
+function getMonthlyTrends(instructorId: number, now: Date) {
+  // Hidden drafts need no filtering: they have no purchases or enrollments.
+  const revenueMonth = sql<string>`strftime('%Y-%m', ${purchases.createdAt})`;
+  const revenues = new Map(
+    db
+      .select({
+        month: revenueMonth,
+        total: sql<number>`sum(${purchases.amountPaid})`,
+      })
+      .from(purchases)
+      .innerJoin(courses, eq(purchases.courseId, courses.id))
+      .where(eq(courses.instructorId, instructorId))
+      .groupBy(revenueMonth)
+      .all()
+      .map((row) => [row.month, row.total])
+  );
+
+  // One row per student and course, because duplicate enrollment records are
+  // possible. The earliest is when the student joined.
+  const firstEnrollments = db
+    .select({
+      month: sql<string>`strftime('%Y-%m', min(${enrollments.enrolledAt}))`.as(
+        "month"
+      ),
+    })
+    .from(enrollments)
+    .innerJoin(courses, eq(enrollments.courseId, courses.id))
+    .where(eq(courses.instructorId, instructorId))
+    .groupBy(enrollments.userId, enrollments.courseId)
+    .as("first_enrollments");
+
+  const enrollmentCounts = new Map(
+    db
+      .select({
+        month: firstEnrollments.month,
+        count: sql<number>`count(*)`,
+      })
+      .from(firstEnrollments)
+      .groupBy(sql`${firstEnrollments.month}`)
+      .all()
+      .map((row) => [row.month, row.count])
+  );
+
+  return Array.from({ length: TREND_MONTHS }, (_, i) => {
+    const monthsAgo = TREND_MONTHS - 1 - i;
+    // Date.UTC carries a negative month into the previous year.
+    const month = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - monthsAgo, 1)
+    )
+      .toISOString()
+      .slice(0, 7);
+
+    return {
+      month,
+      revenue: revenues.get(month) ?? 0,
+      enrollments: enrollmentCounts.get(month) ?? 0,
+    };
+  });
 }
 
 // ─── Shared Queries ───
