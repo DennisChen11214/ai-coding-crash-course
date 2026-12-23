@@ -33,14 +33,14 @@ import {
   reorderLessons,
   moveLessonToModule,
 } from "~/services/lessonService";
-import { getEnrollmentCountForCourse, getCourseEnrolledStudents } from "~/services/enrollmentService";
-import { calculateProgress } from "~/services/progressService";
-import { getQuizByLessonId, getBestAttempt } from "~/services/quizService";
+import { getEnrollmentCountForCourse } from "~/services/enrollmentService";
+import { getCourseStudentList } from "~/services/analyticsService";
 import { getCurrentUserId } from "~/lib/session";
 import { getUserById } from "~/services/userService";
 import { CourseStatus, UserRole } from "~/db/schema";
 import { formatDuration, formatPrice } from "~/lib/utils";
 import { MonacoMarkdownEditor } from "~/components/monaco-markdown-editor";
+import { StudentList } from "~/components/student-list";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -66,7 +66,6 @@ import {
   Trash2,
   Users,
   AlertTriangle,
-  Award,
   Globe,
   FileText,
 } from "lucide-react";
@@ -139,51 +138,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   const lessonCount = getLessonCountForCourse(courseId);
   const enrollmentCount = getEnrollmentCountForCourse(courseId);
 
-  // Student roster data
-  const enrolledStudents = getCourseEnrolledStudents(courseId);
-
-  // Gather all lessons from the course modules and find which have quizzes
-  const allCourseLessons = course.modules.flatMap((mod) => mod.lessons);
-  const lessonQuizzes: { lessonId: number; lessonTitle: string; quizId: number; quizTitle: string }[] = [];
-  for (const lesson of allCourseLessons) {
-    const quiz = getQuizByLessonId(lesson.id);
-    if (quiz) {
-      lessonQuizzes.push({
-        lessonId: lesson.id,
-        lessonTitle: lesson.title,
-        quizId: quiz.id,
-        quizTitle: quiz.title,
-      });
-    }
-  }
-
-  const students = enrolledStudents.map((enrollment) => {
-    const studentUser = getUserById(enrollment.userId);
-    const progress = calculateProgress(enrollment.userId, courseId, false, false);
-
-    const quizScores = lessonQuizzes.map((lq) => {
-      const bestAttempt = getBestAttempt(enrollment.userId, lq.quizId);
-      return {
-        quizId: lq.quizId,
-        quizTitle: lq.quizTitle,
-        lessonTitle: lq.lessonTitle,
-        bestScore: bestAttempt?.score ?? null,
-        passed: bestAttempt?.passed ?? null,
-      };
-    });
-
-    return {
-      userId: enrollment.userId,
-      name: studentUser?.name ?? "Unknown",
-      email: studentUser?.email ?? "",
-      enrolledAt: enrollment.enrolledAt,
-      completedAt: enrollment.completedAt,
-      progress,
-      quizScores,
-    };
-  });
-
-  const quizCount = lessonQuizzes.length;
+  const { students, quizCount } = getCourseStudentList(courseId);
 
   return { course, lessonCount, enrollmentCount, students, quizCount };
 }
@@ -1526,142 +1481,7 @@ export default function InstructorCourseEditor({
 
         {/* Students Tab */}
         <TabsContent value="students" className="mt-6">
-          <div className="mb-4 flex items-center gap-4 text-sm text-muted-foreground">
-            <span className="flex items-center gap-1.5">
-              <Users className="size-4" />
-              {students.length} {students.length === 1 ? "student" : "students"} enrolled
-            </span>
-            {quizCount > 0 && (
-              <span className="flex items-center gap-1.5">
-                <Award className="size-4" />
-                {quizCount} {quizCount === 1 ? "quiz" : "quizzes"}
-              </span>
-            )}
-          </div>
-
-          {students.length === 0 ? (
-            <Card>
-              <CardContent className="py-8 text-center">
-                <Users className="mx-auto mb-3 size-8 text-muted-foreground/50" />
-                <p className="text-muted-foreground">
-                  No students enrolled in this course yet.
-                </p>
-              </CardContent>
-            </Card>
-          ) : (
-            <Card>
-              <CardContent className="p-0">
-                <div className="overflow-x-auto">
-                  <table className="w-full">
-                    <thead>
-                      <tr className="border-b border-border bg-muted/50">
-                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                          Student
-                        </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                          Enrolled
-                        </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                          Progress
-                        </th>
-                        <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                          Status
-                        </th>
-                        {quizCount > 0 && (
-                          <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                            Quiz Scores
-                          </th>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {students.map((student) => {
-                        const enrolledDate = new Date(
-                          student.enrolledAt
-                        ).toLocaleDateString("en-US", {
-                          year: "numeric",
-                          month: "short",
-                          day: "numeric",
-                        });
-
-                        return (
-                          <tr
-                            key={student.userId}
-                            className="border-b border-border last:border-0"
-                          >
-                            <td className="px-4 py-3">
-                              <div>
-                                <p className="text-sm font-medium">
-                                  {student.name}
-                                </p>
-                                <p className="text-xs text-muted-foreground">
-                                  {student.email}
-                                </p>
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-sm text-muted-foreground">
-                              {enrolledDate}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="flex items-center gap-2">
-                                <div className="h-2 w-24 rounded-full bg-muted">
-                                  <div
-                                    className="h-2 rounded-full bg-primary transition-all"
-                                    style={{ width: `${student.progress}%` }}
-                                  />
-                                </div>
-                                <span className="text-sm font-medium">{student.progress}%</span>
-                              </div>
-                            </td>
-                            <td className="px-4 py-3">
-                              {student.completedAt ? (
-                                <span className="inline-flex items-center rounded-full bg-green-100 px-2.5 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
-                                  Completed
-                                </span>
-                              ) : student.progress > 0 ? (
-                                <span className="inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-800 dark:bg-blue-900/30 dark:text-blue-400">
-                                  In Progress
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-800 dark:bg-gray-900/30 dark:text-gray-400">
-                                  Not Started
-                                </span>
-                              )}
-                            </td>
-                            {quizCount > 0 && (
-                              <td className="px-4 py-3">
-                                <div className="flex flex-wrap gap-2">
-                                  {student.quizScores.map((qs) => (
-                                    <div
-                                      key={qs.quizId}
-                                      className="flex items-center gap-1"
-                                      title={`${qs.quizTitle} (${qs.lessonTitle})`}
-                                    >
-                                      {qs.bestScore === null ? (
-                                        <span className="text-xs text-muted-foreground">—</span>
-                                      ) : qs.passed ? (
-                                        <span className="inline-flex items-center rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-800 dark:bg-green-900/30 dark:text-green-400">
-                                          {Math.round(qs.bestScore * 100)}%
-                                        </span>
-                                      ) : (
-                                        <span className="inline-flex items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800 dark:bg-red-900/30 dark:text-red-400">
-                                          {Math.round(qs.bestScore * 100)}%
-                                        </span>
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </CardContent>
-            </Card>
-          )}
+          <StudentList students={students} quizCount={quizCount} />
         </TabsContent>
       </Tabs>
     </div>
