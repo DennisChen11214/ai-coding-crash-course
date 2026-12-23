@@ -105,7 +105,12 @@ function CourseTable({
           {courses.map((course) => (
             <tr key={course.id} className="border-b last:border-0">
               <th scope="row" className="px-4 py-3 text-left font-medium">
-                {course.title}
+                <Link
+                  to={`/instructor/${course.id}/analytics`}
+                  className="hover:underline"
+                >
+                  {course.title}
+                </Link>
               </th>
               <td className="px-4 py-3">
                 <CourseStatusBadge status={course.status} />

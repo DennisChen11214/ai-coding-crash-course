@@ -392,10 +392,137 @@ function rankedQuizAttempts(courseFilter: SQL) {
     .as("ranked_attempts");
 }
 
+/** A course's quizzes, in course order. */
+function getCourseQuizzes(courseId: number) {
+  return db
+    .select({
+      quizId: quizzes.id,
+      quizTitle: quizzes.title,
+      lessonTitle: lessons.title,
+    })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .where(eq(modules.courseId, courseId))
+    .orderBy(modules.position, lessons.position, quizzes.id)
+    .all();
+}
+
 // Must agree with isCourseCompleted in progressService.
 function hasCompletedEveryLesson(completedCount: number, lessonCount: number) {
   return lessonCount > 0 && completedCount === lessonCount;
 }
+
+// ─── Course Breakdown ───
+
+/**
+ * Where a course's students get stuck: how many finished each lesson, and how
+ * they scored on each quiz, both in course order. Only currently enrolled
+ * students count. Rates and scores are fractions of 1, or null when there is
+ * nobody to calculate them from.
+ */
+export function getCourseBreakdown(courseId: number) {
+  const studentCount =
+    db
+      .select({ count: sql<number>`count(distinct ${enrollments.userId})` })
+      .from(enrollments)
+      .where(eq(enrollments.courseId, courseId))
+      .get()?.count ?? 0;
+
+  const enrolledUserIds = db
+    .select({ userId: enrollments.userId })
+    .from(enrollments)
+    .where(eq(enrollments.courseId, courseId));
+
+  // The progress conditions sit on the join, so that lessons nobody has
+  // completed still come back, with a count of zero.
+  const lessonRows = db
+    .select({
+      moduleId: modules.id,
+      moduleTitle: modules.title,
+      id: lessons.id,
+      title: lessons.title,
+      completedCount: sql<number>`count(distinct ${lessonProgress.userId})`,
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.lessonId, lessons.id),
+        eq(lessonProgress.status, LessonProgressStatus.Completed),
+        inArray(lessonProgress.userId, enrolledUserIds)
+      )
+    )
+    .where(eq(modules.courseId, courseId))
+    .groupBy(lessons.id)
+    .orderBy(modules.position, modules.id, lessons.position, lessons.id)
+    .all();
+
+  const courseModules = new Map<
+    number,
+    {
+      id: number;
+      title: string;
+      lessons: {
+        id: number;
+        title: string;
+        completedCount: number;
+        completionRate: number | null;
+      }[];
+    }
+  >();
+  for (const { moduleId, moduleTitle, ...lesson } of lessonRows) {
+    const courseModule = courseModules.get(moduleId) ?? {
+      id: moduleId,
+      title: moduleTitle,
+      lessons: [],
+    };
+    courseModule.lessons.push({
+      ...lesson,
+      completionRate:
+        studentCount === 0 ? null : lesson.completedCount / studentCount,
+    });
+    courseModules.set(moduleId, courseModule);
+  }
+
+  const rankedAttempts = rankedQuizAttempts(eq(courses.id, courseId));
+  const quizFigures = new Map(
+    db
+      .select({
+        quizId: rankedAttempts.quizId,
+        attemptedCount: sql<number>`count(*)`,
+        averageBestScore: sql<number>`avg(${rankedAttempts.score})`,
+        passRate: sql<number>`avg(${rankedAttempts.passed})`,
+      })
+      .from(rankedAttempts)
+      .where(
+        and(
+          eq(rankedAttempts.rank, 1),
+          inArray(rankedAttempts.userId, enrolledUserIds)
+        )
+      )
+      .groupBy(rankedAttempts.quizId)
+      .all()
+      .map((row) => [row.quizId, row])
+  );
+
+  return {
+    studentCount,
+    modules: [...courseModules.values()],
+    quizzes: getCourseQuizzes(courseId).map((quiz) => {
+      const figures = quizFigures.get(quiz.quizId);
+      return {
+        ...quiz,
+        attemptedCount: figures?.attemptedCount ?? 0,
+        averageBestScore: figures?.averageBestScore ?? null,
+        passRate: figures?.passRate ?? null,
+      };
+    }),
+  };
+}
+
+export type CourseBreakdown = ReturnType<typeof getCourseBreakdown>;
 
 // ─── Student List ───
 
@@ -430,18 +557,7 @@ export function getCourseStudentList(courseId: number) {
     ])
   );
 
-  const courseQuizzes = db
-    .select({
-      quizId: quizzes.id,
-      quizTitle: quizzes.title,
-      lessonTitle: lessons.title,
-    })
-    .from(quizzes)
-    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
-    .innerJoin(modules, eq(lessons.moduleId, modules.id))
-    .where(eq(modules.courseId, courseId))
-    .orderBy(modules.position, lessons.position, quizzes.id)
-    .all();
+  const courseQuizzes = getCourseQuizzes(courseId);
 
   const rankedAttempts = rankedQuizAttempts(eq(courses.id, courseId));
   const bestAttempts = new Map(
