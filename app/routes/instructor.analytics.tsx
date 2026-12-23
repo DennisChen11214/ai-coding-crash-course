@@ -1,12 +1,21 @@
 import { Link, isRouteErrorResponse } from "react-router";
-import { AlertTriangle, DollarSign, GraduationCap, Plus, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  CircleCheck,
+  ClipboardCheck,
+  DollarSign,
+  GraduationCap,
+  Plus,
+  Star,
+  Users,
+} from "lucide-react";
 import type { Route } from "./+types/instructor.analytics";
 import { CourseStatusBadge } from "~/components/course-status-badge";
 import { MonthlyBarChart } from "~/components/monthly-bar-chart";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { requireInstructor } from "~/lib/access.server";
-import { formatRevenue } from "~/lib/utils";
+import { formatRate, formatRevenue } from "~/lib/utils";
 import { getInstructorOverview } from "~/services/analyticsService";
 
 export function meta() {
@@ -22,13 +31,19 @@ export async function loader({ request }: Route.LoaderArgs) {
   return getInstructorOverview(userId);
 }
 
+function formatAverageRating(average: number | null) {
+  return average === null ? "—" : average.toFixed(1);
+}
+
 function StatCard({
   label,
   value,
+  detail,
   icon,
 }: {
   label: string;
   value: string;
+  detail?: string;
   icon: React.ReactNode;
 }) {
   return (
@@ -39,6 +54,9 @@ function StatCard({
       </CardHeader>
       <CardContent>
         <p className="text-3xl font-bold">{value}</p>
+        {detail && (
+          <p className="mt-1 text-sm text-muted-foreground">{detail}</p>
+        )}
       </CardContent>
     </Card>
   );
@@ -66,6 +84,21 @@ function CourseTable({
             <th scope="col" className="px-4 py-3 text-right font-medium">
               Revenue
             </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Completion rate
+            </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Average progress
+            </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Average quiz score
+            </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Quiz pass rate
+            </th>
+            <th scope="col" className="px-4 py-3 text-right font-medium">
+              Rating
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -83,6 +116,27 @@ function CourseTable({
               <td className="px-4 py-3 text-right tabular-nums">
                 {formatRevenue(course.revenue)}
               </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                {formatRate(course.completionRate)}
+              </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                {formatRate(course.averageProgress)}
+              </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                {formatRate(course.averageQuizScore)}
+              </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                {formatRate(course.quizPassRate)}
+              </td>
+              <td className="px-4 py-3 text-right tabular-nums">
+                {formatAverageRating(course.rating.average)}
+                {course.rating.count > 0 && (
+                  <span className="text-muted-foreground">
+                    {" "}
+                    ({course.rating.count})
+                  </span>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -94,7 +148,16 @@ function CourseTable({
 export default function InstructorAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { hasCourses, studentCount, revenue, months, courses } = loaderData;
+  const {
+    hasCourses,
+    studentCount,
+    revenue,
+    completionRate,
+    averageQuizScore,
+    rating,
+    months,
+    courses,
+  } = loaderData;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -116,7 +179,7 @@ export default function InstructorAnalytics({
 
       {hasCourses ? (
         <>
-          <div className="mb-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mb-8 grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
             <StatCard
               label="Students"
               value={String(studentCount)}
@@ -126,6 +189,22 @@ export default function InstructorAnalytics({
               label="Revenue"
               value={formatRevenue(revenue)}
               icon={<DollarSign className="size-4" />}
+            />
+            <StatCard
+              label="Completion rate"
+              value={formatRate(completionRate)}
+              icon={<CircleCheck className="size-4" />}
+            />
+            <StatCard
+              label="Average quiz score"
+              value={formatRate(averageQuizScore)}
+              icon={<ClipboardCheck className="size-4" />}
+            />
+            <StatCard
+              label="Average rating"
+              value={formatAverageRating(rating.average)}
+              detail={`${rating.count} ${rating.count === 1 ? "rating" : "ratings"}`}
+              icon={<Star className="size-4" />}
             />
           </div>
 
