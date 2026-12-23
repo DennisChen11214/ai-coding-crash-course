@@ -2,6 +2,7 @@ import { Link, isRouteErrorResponse } from "react-router";
 import { AlertTriangle, DollarSign, GraduationCap, Plus, Users } from "lucide-react";
 import type { Route } from "./+types/instructor.analytics";
 import { CourseStatusBadge } from "~/components/course-status-badge";
+import { MonthlyBarChart } from "~/components/monthly-bar-chart";
 import { Button } from "~/components/ui/button";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { requireInstructor } from "~/lib/access.server";
@@ -98,7 +99,7 @@ function CourseTable({
 export default function InstructorAnalytics({
   loaderData,
 }: Route.ComponentProps) {
-  const { hasCourses, studentCount, revenue, courses } = loaderData;
+  const { hasCourses, studentCount, revenue, months, courses } = loaderData;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -130,6 +131,21 @@ export default function InstructorAnalytics({
               label="Revenue"
               value={formatRevenue(revenue)}
               icon={<DollarSign className="size-4" />}
+            />
+          </div>
+
+          <div className="mb-8 grid gap-6 lg:grid-cols-2">
+            <MonthlyBarChart
+              title="Monthly revenue"
+              data={months.map((m) => ({ month: m.month, value: m.revenue }))}
+              formatValue={formatRevenue}
+            />
+            <MonthlyBarChart
+              title="Monthly new enrollments"
+              data={months.map((m) => ({
+                month: m.month,
+                value: m.enrollments,
+              }))}
             />
           </div>
 
