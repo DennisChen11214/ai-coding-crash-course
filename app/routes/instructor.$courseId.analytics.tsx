@@ -65,7 +65,11 @@ function LessonBreakdown({
   return (
     <div className="space-y-6">
       {modules.map((module) => (
-        <div key={module.id} className="overflow-x-auto rounded-lg border">
+        // relative keeps the sr-only header inside the page's scroll area
+        <div
+          key={module.id}
+          className="relative overflow-x-auto rounded-lg border"
+        >
           <table className="w-full table-fixed text-sm">
             <caption className="border-b bg-muted/50 px-4 py-3 text-left font-semibold">
               {module.title}
