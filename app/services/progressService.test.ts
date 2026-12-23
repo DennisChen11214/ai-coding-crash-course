@@ -22,6 +22,7 @@ import {
   getCompletedLessonCount,
   getTotalLessonCount,
   isLessonCompleted,
+  isCourseCompleted,
   getNextIncompleteLesson,
 } from "./progressService";
 
@@ -425,6 +426,78 @@ describe("progressService", () => {
 
     it("returns 0 for a course with no lessons", () => {
       expect(getTotalLessonCount(base.course.id)).toBe(0);
+    });
+  });
+
+  describe("isCourseCompleted", () => {
+    it("is true once every lesson across all modules is completed", () => {
+      const m1 = createModuleWithLessons(base.course.id, "Module 1", 1, 1);
+      const m2 = createModuleWithLessons(base.course.id, "Module 2", 2, 1);
+
+      markLessonComplete(base.user.id, m1.lessons[0].id);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+
+      markLessonInProgress(base.user.id, m2.lessons[0].id);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+
+      markLessonComplete(base.user.id, m2.lessons[0].id);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(true);
+    });
+
+    it("is false for a course with no lessons", () => {
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+    });
+
+    it("is false when progress rounds to 100% before the last lesson is done", () => {
+      const { lessons } = createModuleWithLessons(
+        base.course.id,
+        "Module 1",
+        1,
+        200
+      );
+      for (const lesson of lessons.slice(0, 199)) {
+        markLessonComplete(base.user.id, lesson.id);
+      }
+
+      expect(
+        calculateProgress(base.user.id, base.course.id, false, false)
+      ).toBe(100);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+    });
+
+    it("does not count duplicate progress records as extra lessons", () => {
+      const { lessons } = createModuleWithLessons(
+        base.course.id,
+        "Module 1",
+        1,
+        2
+      );
+      for (let i = 0; i < 2; i++) {
+        testDb
+          .insert(schema.lessonProgress)
+          .values({
+            userId: base.user.id,
+            lessonId: lessons[0].id,
+            status: schema.LessonProgressStatus.Completed,
+          })
+          .run();
+      }
+
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
+    });
+
+    it("becomes false again when a lesson is added", () => {
+      const { lessons } = createModuleWithLessons(
+        base.course.id,
+        "Module 1",
+        1,
+        1
+      );
+      markLessonComplete(base.user.id, lessons[0].id);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(true);
+
+      createModuleWithLessons(base.course.id, "Module 2", 2, 1);
+      expect(isCourseCompleted(base.user.id, base.course.id)).toBe(false);
     });
   });
 
